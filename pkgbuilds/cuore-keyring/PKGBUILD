@@ -1,0 +1,31 @@
+# Maintainer: Antonio Piattelli <hello@cuorelinux.org>
+
+pkgname=cuore-keyring
+pkgver=20261217
+pkgrel=1
+pkgdesc="Cuore keyring: the key that signs Cuore's packages (D133)"
+arch=(any)
+url="https://github.com/CuoreLinux/cuore"
+license=('GPL-3.0-or-later')
+install=$pkgname.install
+source=("cuore.gpg"
+        "revoked.gpg"
+        "cuore-revoked"
+        "cuore-trusted"
+        "$install")
+
+sha512sums=('c4dd78c23aa7b79f2163c66cf6b8d71b247c6574c35951bc1454617aaf58eb537cd8781701b7a6774e5568306b4f53544b124c6e0d802aeadac555135fa9ef91'
+            'cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e'
+            'cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e'
+            'd200bb657673e33fbf655efb003d8c9a18eb95c628100c572f42bc670af9fe8ea79d2debb600f4c4c5e5bd1ccd763ffe078cf5d295523488995ffacc874396b1'
+            'a312b3c88d1c109c23b45826dd80d47d06c34776b4bd956cc6c0906e90530b80712991e4b49bf99d2e0d8aa0fefbfbfa4af14c39a57de68e9cb2737833ea3798')
+
+package() {
+    install -D -m0644 -t "${pkgdir}"/usr/share/pacman/keyrings/ 'cuore'{-trusted,-revoked}
+    # pacman-key disables the keys cuore-revoked names, and can only disable a
+    # key it holds: revoked.gpg carries their public halves (cuore D198). Both
+    # are empty while no key that a published system trusted was given up
+    # (cuore D216).
+    cat cuore.gpg revoked.gpg >"${pkgdir}"/usr/share/pacman/keyrings/cuore.gpg
+    chmod 0644 "${pkgdir}"/usr/share/pacman/keyrings/cuore.gpg
+}

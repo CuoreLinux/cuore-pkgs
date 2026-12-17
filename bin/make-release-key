@@ -1,0 +1,108 @@
+#!/bin/bash
+# Makes Cuore's release signing key, once, on the computer that will keep it
+# (cuore D133). Run it yourself: it asks for the key's passphrase in the terminal.
+#
+#   bin/make-release-key
+#
+# It makes a main key (it only certifies, and stays on this computer) and a
+# signing subkey, both expiring in two years. The subkey goes to GitHub as the
+# CUORE_SIGNING_KEY secret of CuoreLinux/cuore-pkgs, so CI can sign packages;
+# GitHub never sees the main key, which can revoke that subkey and make a new
+# one without users trusting a new key. Afterwards:
+#
+#   ~/.local/share/cuore-release-signing   the key, protected by your passphrase
+#   ~/cuore-release-key-backup/            a backup and a revocation certificate:
+#                                          copy it to a USB stick, keep that safe
+#
+# Every gpg call names its keyring folder, so nothing touches ~/.gnupg.
+
+set -euo pipefail
+
+IDENTITY="Cuore Linux package signing <hello@cuorelinux.org>"
+KEYRING=${CUORE_RELEASE_KEYRING:-$HOME/.local/share/cuore-release-signing}
+BACKUP=${CUORE_RELEASE_BACKUP:-$HOME/cuore-release-key-backup}
+REPO=${CUORE_RELEASE_REPO:-CuoreLinux/cuore-pkgs}
+
+die() {
+  echo "make-release-key: $*" >&2
+  exit 1
+}
+
+[[ -n $KEYRING && -n $BACKUP ]] || die "no folder for the key or the backup"
+command -v gpg >/dev/null || die "gpg is missing"
+command -v gh >/dev/null || die "gh is missing"
+gh auth status >/dev/null 2>&1 || die "gh isn't logged in (gh auth login)"
+if [[ -d $KEYRING ]] && gpg --homedir "$KEYRING" --list-secret-keys --with-colons 2>/dev/null | grep -q '^sec'; then
+  die "$KEYRING already holds a key; this makes the key only once"
+fi
+[[ ! -e $BACKUP ]] || die "$BACKUP already exists; move it away first"
+[[ ! -e $KEYRING.new && ! -e $BACKUP.new ]] || die "$KEYRING.new or $BACKUP.new is left from an earlier try; delete it first"
+
+# Asked here rather than in gpg's own window, which may not appear. Read twice; at least 12 characters.
+echo "Choose the key's passphrase. You type it only to renew the key or make a"
+echo "new subkey, never to publish. At least 12 characters; it isn't shown."
+IFS= read -rsp "Passphrase: " passphrase && echo
+IFS= read -rsp "Again: " again && echo
+[[ $passphrase == "$again" ]] || die "the two passphrases differ; nothing was made"
+((${#passphrase} >= 12)) || die "the passphrase is shorter than 12 characters; nothing was made"
+unset again
+
+# The key is made in a throwaway keyring without a passphrase, so the CI
+# subkey can be exported without one (CI can't type a passphrase); your copy
+# gets its passphrase below, and the throwaway keyring is deleted.
+work=$(mktemp -d)
+chmod 700 "$work"
+cleanup() {
+  gpgconf --homedir "${work:?}" --kill all 2>/dev/null || true
+  rm -rf "${work:?}"
+}
+trap cleanup EXIT
+quiet=(--homedir "$work" --batch --quiet --pinentry-mode loopback --passphrase '')
+
+echo "Making the key for: $IDENTITY"
+gpg "${quiet[@]}" --quick-gen-key "$IDENTITY" ed25519 cert 2y
+main=$(gpg --homedir "$work" --list-keys --with-colons | awk -F: '/^fpr/ { print $10; exit }')
+gpg "${quiet[@]}" --quick-add-key "$main" ed25519 sign 2y
+sub=$(gpg --homedir "$work" --list-keys --with-colons "$main" | awk -F: '/^fpr/ { n++; if (n == 2) print $10 }')
+[[ $main =~ ^[0-9A-F]{40}$ && $sub =~ ^[0-9A-F]{40}$ ]] || die "the key wasn't made as expected"
+
+gpg --homedir "$work" --batch --armor --export-secret-subkeys "$sub!" >"$work/ci-subkey.asc"
+
+# Your copy and the backup are put together in $KEYRING.new and $BACKUP.new
+# and moved into place only at the end, after GitHub has the subkey, so a
+# failure never leaves an unprotected or half-made key behind.
+staging=$KEYRING.new
+backup=$BACKUP.new
+install -d -m 700 "$staging" "$backup"
+trap 'cleanup; gpgconf --homedir "${staging:?}" --kill all 2>/dev/null || true; rm -rf "${staging:?}" "${backup:?}"' EXIT
+gpg --homedir "$work" --batch --export-secret-keys "$main" | gpg --homedir "$staging" --batch --quiet --import
+gpg --homedir "$staging" --batch --pinentry-mode loopback --passphrase-fd 3 --passwd "$main" 3<<<"$passphrase"
+gpgconf --homedir "$staging" --kill all 2>/dev/null || true
+if gpg --homedir "$staging" --batch --pinentry-mode loopback --passphrase '' -u "$main" --detach-sign -o /dev/null "$0" 2>/dev/null; then
+  die "the key didn't take the passphrase; nothing was kept"
+fi
+
+gpg --homedir "$staging" --armor --export "$main" >"$backup/cuore-release-public.asc"
+gpg --homedir "$staging" --batch --armor --pinentry-mode loopback --passphrase-fd 3 \
+  --export-secret-keys "$main" >"$backup/cuore-release-secret.asc" 3<<<"$passphrase"
+cp "$work/openpgp-revocs.d/$main.rev" "$backup/cuore-release-revocation.asc"
+chmod 600 "$backup"/*
+unset passphrase
+gpgconf --homedir "$staging" --kill all 2>/dev/null || true
+[[ ! -e $KEYRING ]] || rmdir "$KEYRING" 2>/dev/null || die "$KEYRING isn't empty; nothing was kept"
+
+gh secret set CUORE_SIGNING_KEY --repo "$REPO" <"$work/ci-subkey.asc"
+mv "$staging" "$KEYRING"
+mv "$backup" "$BACKUP"
+
+cat <<EOF
+
+Done.
+  Main key:     $main
+  Signing key:  $sub (also in GitHub as CUORE_SIGNING_KEY of $REPO)
+  Your copy:    $KEYRING (protected by your passphrase)
+  Backup:       $BACKUP
+Copy $BACKUP to a USB stick, keep the stick somewhere safe, and then delete
+the folder from this computer. The main key's fingerprint goes into cuore's
+default/pacman/signing-key and docs/keys.md.
+EOF

@@ -1,0 +1,49 @@
+#!/bin/bash
+# Compares the packages that are Cuore's builds of an Arch package with what
+# Arch ships now (cuore D214). Such a PKGBUILD names its Arch package in a line
+# "# arch-package: <name>" and carries Arch's own pkgver and pkgrel, so any
+# difference means Arch has moved: a new release, or a rebuild (a security
+# fix, a library that changed under it) that Cuore's build has not had.
+#
+# Exit codes: 0 level with Arch, 1 behind or not comparable, 2 usage.
+#
+# ARCH_DRIFT_URL replaces the address asked, for tests: the package name is
+# appended to it.
+
+set -euo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+(($# == 0)) || { echo "Usage: arch-drift" >&2; exit 2; }
+url=${ARCH_DRIFT_URL:-https://archlinux.org/packages/search/json/?name=}
+
+# field PKGBUILD NAME: the value of a plain NAME=value line.
+field() { sed -n "s/^$2=//p" "$1" | head -n 1 | tr -d "'\""; }
+
+behind=0 compared=0
+for pkgbuild in "$ROOT"/pkgbuilds/*/PKGBUILD; do
+  theirs=$(sed -n 's/^# arch-package: *//p' "$pkgbuild" | head -n 1)
+  [[ -n $theirs ]] || continue
+  ours=$(basename "$(dirname "$pkgbuild")")
+  compared=$((compared + 1))
+  [[ $theirs =~ ^[a-z0-9][a-z0-9@._+-]*$ ]] || { echo "$ours: '$theirs' is not a package name"; behind=1; continue; }
+  have="$(field "$pkgbuild" pkgver)-$(field "$pkgbuild" pkgrel)"
+  if ! answer=$(curl -fsS --max-time 30 "$url$theirs"); then
+    echo "$ours: Arch could not be asked about $theirs"
+    behind=1
+    continue
+  fi
+  now=$(jq -r --arg name "$theirs" \
+    '[.results[] | select(.pkgname == $name and (.repo == "core" or .repo == "extra"))][0] | if . then "\(.pkgver)-\(.pkgrel)" else "" end' \
+    <<<"$answer" 2>/dev/null || true)
+  if [[ -z $now ]]; then
+    echo "$ours: Arch no longer has $theirs in core or extra"
+    behind=1
+  elif [[ $now != "$have" ]]; then
+    echo "$ours is built from $theirs $have; Arch now ships $theirs $now"
+    behind=1
+  else
+    echo "$ours is level with Arch's $theirs $now"
+  fi
+done
+((compared > 0)) || echo "no package here is a build of an Arch package"
+exit "$behind"

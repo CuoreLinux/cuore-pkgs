@@ -1,0 +1,58 @@
+name: Arch drift
+
+# Checks every day whether Arch still ships the builds that Cuore's patched
+# copies were made from (cuore D214; today that is cuore-sddm, cuore D212). A
+# new release or a rebuild by Arch opens an issue labelled arch-drift: the
+# copy has to follow, or it misses a security fix or stops working with a
+# library that changed under it (cuore's docs/maintenance.md). Each run
+# re-enables this workflow, so GitHub never turns the schedule off after 60
+# days without a commit.
+
+on:
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+# gh acts on this repository only, never on a remote named in the checkout
+# (an upstream remote would otherwise become gh's default).
+env:
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write # open the arch-drift issue
+      actions: write # re-enable this workflow so the schedule never lapses
+    steps:
+      - name: Keep the schedule alive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/arch-drift.yml/enable"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Open an issue when Arch has moved past one of Cuore's builds
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if report=$(bin/arch-drift 2>&1); then
+            echo "$report"
+            exit 0
+          fi
+          echo "$report"
+          # Arch not answering is a failed run, to look at, and not an issue:
+          # only a real difference opens one.
+          grep -qE 'Arch now ships|Arch no longer has' <<<"$report" || exit 1
+          gh label create arch-drift --color d93f0b --description "Arch has moved past one of Cuore's builds of its packages" 2>/dev/null || true
+          [[ -z $(gh issue list --label arch-drift --state open --json number --jq '.[0].number') ]] || exit 0
+          gh issue create --title "Follow Arch's new build of a package Cuore patches" --label arch-drift \
+            --body "$report
+
+          cuore's docs/maintenance.md says how: copy Arch's PKGBUILD again and keep Cuore's lines, or go back to Arch's package if it now has the fix."
