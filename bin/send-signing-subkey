@@ -1,0 +1,80 @@
+#!/bin/bash
+# Sends the release key's signing subkey to GitHub again, as the
+# CUORE_SIGNING_KEY secret of cuore-pkgs. For a repository that lost its
+# secrets (GitHub never shows a secret again). Run it yourself, on the computer
+# that holds the main key: it asks for the key's passphrase.
+#
+#   bin/send-signing-subkey
+#
+# Nothing on this computer is changed. CI's copy is the subkey alone, without a
+# passphrase, made in a throwaway keyring; the main key never leaves.
+
+set -euo pipefail
+
+KEYRING=${CUORE_RELEASE_KEYRING:-$HOME/.local/share/cuore-release-signing}
+REPO=${CUORE_RELEASE_REPO:-CuoreLinux/cuore-pkgs}
+# For the test: write CI's copy to this file instead of sending it.
+SECRET_FILE=${CUORE_RELEASE_SECRET_FILE:-}
+
+die() {
+  echo "send-signing-subkey: $*" >&2
+  exit 1
+}
+
+command -v gpg >/dev/null || die "gpg is missing"
+[[ -d $KEYRING ]] || die "$KEYRING isn't there"
+if [[ -z $SECRET_FILE ]]; then
+  command -v gh >/dev/null || die "gh is missing"
+  gh auth status >/dev/null 2>&1 || die "gh isn't logged in (gh auth login)"
+fi
+
+main=$(gpg --homedir "$KEYRING" --list-secret-keys --with-colons | awk -F: '/^fpr/ { print $10; exit }')
+[[ $main =~ ^[0-9A-F]{40}$ ]] || die "no key in $KEYRING"
+mapfile -t subs < <(gpg --homedir "$KEYRING" --list-keys --with-colons "$main" |
+  awk -F: '/^sub/ { ok = ($2 != "r" && $2 != "e") } /^fpr/ { n++; if (n > 1 && ok) print $10; ok = 0 }')
+((${#subs[@]} == 1)) || die "expected one signing subkey in use, found ${#subs[@]}"
+sub=${subs[0]}
+
+echo "Main key (stays here):  $main"
+echo "Signing subkey to send: $sub"
+echo "To:                     ${SECRET_FILE:-CUORE_SIGNING_KEY of $REPO}"
+echo
+IFS= read -rsp "Passphrase: " passphrase && echo
+[[ -n $passphrase ]] || die "no passphrase; nothing was sent"
+
+work=$(mktemp -d)
+chmod 700 "$work"
+cleanup() {
+  gpgconf --homedir "${work:?}/ci" --kill all 2>/dev/null || true
+  rm -rf "${work:?}"
+}
+trap cleanup EXIT
+
+install -d -m 700 "$work/ci"
+gpg --homedir "$KEYRING" --batch --pinentry-mode loopback --passphrase-fd 3 \
+  --export-secret-subkeys "$sub!" 3<<<"$passphrase" 2>/dev/null >"$work/sub.gpg" ||
+  die "that isn't the key's passphrase; nothing was sent"
+[[ -s $work/sub.gpg ]] || die "that isn't the key's passphrase; nothing was sent"
+gpg --homedir "$work/ci" --batch --quiet --import "$work/sub.gpg"
+printf '%s\n' "$passphrase" "" "" |
+  gpg --homedir "$work/ci" --pinentry-mode loopback --command-fd 0 --status-fd 1 --no-tty --passwd "$main" >/dev/null 2>&1 || true
+unset passphrase
+gpgconf --homedir "$work/ci" --kill all 2>/dev/null || true
+gpgconf --homedir "$KEYRING" --kill all 2>/dev/null || true
+
+# The copy must sign without a passphrase, verify against the key here, and
+# hold no main key. Field 15 of a sec line is "#" when the secret part is absent.
+gpg --homedir "$work/ci" --batch --pinentry-mode loopback --passphrase '' -u "$sub!" \
+  --detach-sign -o "$work/probe.sig" "$0" 2>/dev/null || die "CI's copy still wants a passphrase; nothing was sent"
+gpg --homedir "$KEYRING" --verify "$work/probe.sig" "$0" >/dev/null 2>&1 || die "the copy's signature doesn't verify; nothing was sent"
+if gpg --homedir "$work/ci" --list-secret-keys --with-colons | awk -F: '$1 == "sec" && $15 != "#" { found = 1 } END { exit !found }'; then
+  die "CI's copy holds the main key; nothing was sent"
+fi
+gpg --homedir "$work/ci" --batch --armor --export-secret-subkeys "$sub!" >"$work/ci-subkey.asc"
+
+if [[ -n $SECRET_FILE ]]; then
+  cp "$work/ci-subkey.asc" "$SECRET_FILE"
+else
+  gh secret set CUORE_SIGNING_KEY --repo "$REPO" <"$work/ci-subkey.asc"
+fi
+echo "Sent. Nothing on this computer was changed."
