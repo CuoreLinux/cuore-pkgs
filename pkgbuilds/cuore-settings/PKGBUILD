@@ -26,7 +26,7 @@ pkgdesc='Cuore user defaults, /etc/skel content, fonts, plymouth theme, and supp
 # arch-specific packages.
 arch=('x86_64' 'aarch64')
 url='https://github.com/CuoreLinux/cuore'
-license=('MIT')
+license=('GPL-3.0-only' 'MIT')
 conflicts=('cuore-settings-dev')
 
 # `/etc/default/limine` is intentionally NOT owned by this package. The ISO
@@ -164,6 +164,10 @@ _cuore_settings_hooks_after() {
 
 package() {
   cd "$srcdir/cuore"
+
+  # The licence, and the copyright and permission notices of the MIT code
+  # Cuore is built on: the MIT licence asks for them in every copy.
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE NOTICE
 
   # A source that decides at runtime which platform-specific files apply (see
   # default/settings-runtime-profile in it) ships its whole tree on aarch64,

@@ -20,7 +20,7 @@ pkgdesc='Cuore: an Arch Linux desktop with Hyprland where every app is your choi
 # and makepkg only honours arch-suffixed arrays on arch-specific packages.
 arch=('x86_64' 'aarch64')
 url='https://github.com/CuoreLinux/cuore'
-license=('MIT')
+license=('GPL-3.0-only' 'MIT')
 conflicts=('cuore-dev')
 # Hard depends: only packages whose removal would brick the desktop. The ISO
 # pacstraps the full default install set from install/cuore-base.packages.
@@ -108,6 +108,10 @@ prepare() {
 
 package() {
   cd "$srcdir/cuore"
+
+  # The licence, and the copyright and permission notices of the MIT code
+  # Cuore is built on: the MIT licence asks for them in every copy.
+  install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" LICENSE NOTICE
 
   # Runtime binaries — ship everything in bin/ except the debug helpers
   # that ship from cuore-settings (needed before cuore is installed,
